@@ -1,5 +1,5 @@
 import os, re, json, shutil, subprocess, threading, tkinter as tk
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 from tkinter import filedialog
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES, DND_TEXT
@@ -59,6 +59,10 @@ def has_audio(folder):
     """Name of an audio file already in the folder ('' if none). Ignores hidden and half-downloaded files."""
     try: return next((f for f in sorted(os.listdir(folder)) if not f.startswith(".") and f.lower().endswith(AUDIO_EXT)), "")
     except Exception: return ""
+def audio_files(folder):
+    """Names of the finished audio files in a folder."""
+    try: return {f for f in os.listdir(folder) if not f.startswith(".") and f.lower().endswith(AUDIO_EXT)}
+    except Exception: return set()
 def last_line(err):
     lines = [l for l in (err or "").strip().splitlines() if l.strip()]
     errs = [l for l in lines if l.startswith("ERROR")]
@@ -284,7 +288,7 @@ class App(ROOT):
     def retry(self): self.set_links(self.failed); self.start()
 
     def run(self, jobs):
-        ok = 0; self.failed = []; n = len(jobs); self.skipped = 0
+        ok = 0; self.failed = []; n = len(jobs); self.skipped = 0; self.failed_names = []
         try:
             ytdlp = which("yt-dlp")
             subs = list(dict.fromkeys(j[1] for j in jobs if j[1]))
@@ -301,6 +305,7 @@ class App(ROOT):
                     self.say(f"✓  {os.path.basename(out_dir)}  ›  already has audio, skipped   ({had[sub]})", "dim")
                     ok += 1; self.skipped += 1; self.progress(i, n); continue
                 os.makedirs(out_dir, exist_ok=True)
+                before = audio_files(out_dir)
                 base = [ytdlp, "--no-playlist", "--no-warnings", "--newline", "-o", os.path.join(out_dir, "%(title).60s [%(id)s].%(ext)s")]
                 audio = self.mode == "mp3" or bool(sub)   # batch plans are always audio
                 fmt = ["-x", "--audio-format", "mp3", "--audio-quality", "0"] if audio else ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
@@ -322,12 +327,18 @@ class App(ROOT):
                             self.say(f"✓  {pre}" + (os.path.basename(d[-1]) if d else label), "ok")
                         ok += 1; done = True; break
                     if not first_err and "cookies" not in (err or "").lower(): first_err = err
-                if not done and not self.stop:
+                got = sorted(audio_files(out_dir) - before) if (audio and not done and not self.stop) else []
+                if got:   # the site reported a problem, but the audio did arrive: that is not a failure
+                    pre = (os.path.basename(out_dir) + "  ›  ") if sub else ""
+                    more = f"  (+{len(got) - 1} more)" if len(got) > 1 else ""
+                    self.say(f"✓  {pre}{got[0]}{more}   (saved; the site also reported a problem with part of this post)", "ok")
+                    ok += 1
+                elif not done and not self.stop:
                     shown = first_err or err
                     self.say(f"✗  {label}  —  {reason(shown, target)}", "err")
                     raw_line = last_line(shown)
                     if raw_line and raw_line not in reason(shown, target): self.say("     " + raw_line, "dim")
-                    self.failed.append(raw)
+                    self.failed.append(raw); self.failed_names.append(f"{label}  —  {reason(shown, target)}")
                 self.progress(i, n)
         except Exception as ex:
             self.say(f"Something went wrong: {ex}", "err")
@@ -337,7 +348,9 @@ class App(ROOT):
     def finish(self, ok, n):
         self.running = False; self.stop_btn.pack_forget(); self.btn.set("Download", True); self.progress(0, 1)
         if self.stop: self.status.config(text=f"Stopped — {ok} done", fg=DIM); self.say(f"Stopped. {ok} of {n} downloaded.", "dim")
-        elif self.failed: self.status.config(text=f"{ok} of {n} done, {len(self.failed)} failed", fg=ACC); self.say(f"{ok} of {n} downloaded. Failed ones are back in the box — Retry failed to try again (be signed into Instagram in Chrome).", "acc")
+        elif self.failed:
+            for name in getattr(self, "failed_names", []): self.say("Failed:  " + name, "err")   # so it is still on screen at the end
+            self.status.config(text=f"{ok} of {n} done, {len(self.failed)} failed", fg=ACC); self.say(f"{ok} of {n} downloaded. Failed ones are back in the box — Retry failed to try again (be signed into Instagram in Chrome).", "acc")
         elif getattr(self, "skipped", 0): self.status.config(text=f"All {n} done", fg=OK); self.say(f"Done. {ok - self.skipped} downloaded, {self.skipped} already had audio.", "ok")
         else: self.status.config(text=f"All {n} done", fg=OK); self.say(f"All {n} downloaded.", "ok")
         self.set_links(self.failed)
