@@ -1,5 +1,5 @@
 import os, re, json, shutil, subprocess, threading, tkinter as tk
-APP_VERSION = "2.2"
+APP_VERSION = "2.3"
 from tkinter import filedialog
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES, DND_TEXT
@@ -69,6 +69,7 @@ def last_line(err):
     return ((errs or lines or ["failed"])[-1]).replace("ERROR: ", "")[:140]
 def reason(err, url=""):
     e = (err or "").lower(); insta = "instagram.com" in url
+    if "unable to obtain file audio codec" in e: return "this post's video has no sound in it (music that Instagram adds on top can't be downloaded)"
     if "requested format is not available" in e: return "YouTube wouldn't give that format — try: brew upgrade yt-dlp"
     if "private" in e: return "private post"
     if "unsupported url" in e: return "not a supported link"
