@@ -1,5 +1,5 @@
 import os, re, json, shutil, subprocess, threading, tkinter as tk
-APP_VERSION = "2.3"
+APP_VERSION = "2.4"
 from tkinter import filedialog
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES, DND_TEXT
@@ -68,17 +68,24 @@ def last_line(err):
     errs = [l for l in lines if l.startswith("ERROR")]
     return ((errs or lines or ["failed"])[-1]).replace("ERROR: ", "")[:140]
 def reason(err, url=""):
+    """What went wrong, in plain English. The technical line is shown small underneath for anyone who needs it."""
     e = (err or "").lower(); insta = "instagram.com" in url
-    if "unable to obtain file audio codec" in e: return "this post's video has no sound in it (music that Instagram adds on top can't be downloaded)"
-    if "requested format is not available" in e: return "YouTube wouldn't give that format — try: brew upgrade yt-dlp"
-    if "private" in e: return "private post"
-    if "unsupported url" in e: return "not a supported link"
-    if "unable to download webpage" in e or "network" in e or "resolve" in e or "timed out" in e: return "no internet / can't reach site"
-    if "no video formats" in e or "no video" in e: return "no video in this post (images only?)"
-    if insta and ("login" in e or "cookies" in e or "rate-limit" in e or "not available" in e): return "needs Instagram login in Chrome"
-    if "sign in" in e or "confirm you" in e or "not a bot" in e: return "YouTube is asking for a sign-in — be signed into YouTube in Chrome"
-    if "video unavailable" in e or "not available" in e: return "video unavailable (removed, private or region-blocked)"
-    return last_line(err)
+    if "unable to obtain file audio codec" in e or "does not contain audio" in e or "no audio" in e: return "No audio in this post (music that Instagram adds on top can't be downloaded)"
+    if "no video formats" in e or "no video" in e or "no media" in e: return "Nothing to download here, this post is photos only"
+    if "no space left" in e or "disk full" in e: return "The drive is full"
+    if "permission denied" in e or "read-only file system" in e or "operation not permitted" in e: return "Can't save into that folder, pick a different one"
+    if "requested format is not available" in e: return "YouTube wouldn't hand this one over. The downloader needs updating: run  brew upgrade yt-dlp  in Terminal"
+    if "private" in e: return "This post is private"
+    if "unsupported url" in e or "is not a valid url" in e: return "This link isn't one MotionGrab can read, check it's the full link"
+    if "error 429" in e or "too many requests" in e: return "The site says too many requests. Wait a few minutes, then press Retry failed"
+    if "unable to download webpage" in e or "network" in e or "resolve" in e or "timed out" in e or "connection" in e: return "No internet, or the site can't be reached right now"
+    if insta and ("login" in e or "cookies" in e or "rate-limit" in e or "not available" in e): return "Instagram wants you logged in. Sign into Instagram in Chrome, then press Retry failed"
+    if "sign in" in e or "confirm you" in e or "not a bot" in e: return "YouTube wants you signed in. Sign into YouTube in Chrome, then press Retry failed"
+    if "error 404" in e or "not found" in e: return "Link not found, it may have a typo or the post was deleted"
+    if "video unavailable" in e or "not available" in e or "removed" in e: return "This video has been removed, made private, or is blocked in this country"
+    if "error 403" in e or "forbidden" in e: return "The site refused the download. Try again in a bit"
+    if "postprocess" in e or "ffmpeg" in e or "ffprobe" in e: return "Downloaded, but it couldn't be turned into an MP3"
+    return "Couldn't download this one"
 
 # ---------- installed-app housekeeping (does nothing when the file is run on its own) ----------
 LAUNCHER_VERSION = "2"
@@ -338,7 +345,7 @@ class App(ROOT):
                     shown = first_err or err
                     self.say(f"✗  {label}  —  {reason(shown, target)}", "err")
                     raw_line = last_line(shown)
-                    if raw_line and raw_line not in reason(shown, target): self.say("     " + raw_line, "dim")
+                    if raw_line and raw_line != "failed" and raw_line not in reason(shown, target): self.say("     technical detail: " + raw_line, "dim")
                     self.failed.append(raw); self.failed_names.append(f"{label}  —  {reason(shown, target)}")
                 self.progress(i, n)
         except Exception as ex:
