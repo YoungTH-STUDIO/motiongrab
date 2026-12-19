@@ -1,5 +1,5 @@
 import os, re, json, shutil, subprocess, threading, tkinter as tk
-APP_VERSION = "2.0"
+APP_VERSION = "2.1"
 from tkinter import filedialog
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES, DND_TEXT
@@ -75,6 +75,43 @@ def reason(err, url=""):
     if "video unavailable" in e or "not available" in e: return "video unavailable (removed, private or region-blocked)"
     return last_line(err)
 
+# ---------- installed-app housekeeping (does nothing when the file is run on its own) ----------
+LAUNCHER_VERSION = "2"
+LAUNCH_SH = '#!/bin/bash\n# MotionGrab start-up steps. Kept here (not inside the app) so they can be updated without reinstalling.\n# $1 = the folder inside MotionGrab.app that holds its launcher.\nexport PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"\nAPPDIR="$HOME/Library/Application Support/MotionGrab"\nLOG="$APPDIR/last_run.log"\nMACOS="${1:-}"\nPY="$(cat "$APPDIR/python_path" 2>/dev/null)"\n[ -x "$PY" ] || PY="$(command -v python3)"\nif [ -z "$PY" ] || [ ! -f "$APPDIR/MotionGrab_app.py" ]; then\n  osascript -e \'display dialog "MotionGrab needs installing again. Run Install_MotionGrab.command once more." buttons {"OK"} default button 1 with title "MotionGrab"\' >/dev/null 2>&1\n  exit 1\nfi\n"$PY" "$APPDIR/updater.py" > "$LOG" 2>&1\n"$PY" -c "import tkinterdnd2" 2>/dev/null || "$PY" -m pip install --quiet --break-system-packages tkinterdnd2 >> "$LOG" 2>&1 || "$PY" -m pip install --quiet tkinterdnd2 >> "$LOG" 2>&1\nHAVE_DND=0\n"$PY" -c "import tkinterdnd2" 2>/dev/null && HAVE_DND=1\n\n# Preferred start: run as MotionGrab itself, so the Dock shows ONE icon called MotionGrab (not a separate "Python").\n# How: Python\'s own app program is linked into MotionGrab.app and started from there.\n# If that start ever fails, the marker file below is left behind and the standard start is used from then on.\nLINK="$MACOS/MotionGrab-python"\nMARK="$APPDIR/single_app_attempt"\nif [ -n "$MACOS" ] && [ -d "$MACOS" ] && [ ! -f "$MARK" ]; then\n  PYAPP="${MOTIONGRAB_PYAPP:-}"\n  if [ -z "$PYAPP" ]; then\n    PYAPP="$("$PY" -c \'import os,sys; p=os.path.join(sys.base_prefix,"Resources","Python.app","Contents","MacOS","Python"); print(p if os.path.isfile(p) else "")\' 2>/dev/null)"\n  fi\n  if [ -n "$PYAPP" ]; then\n    if [ "$(readlink "$LINK" 2>/dev/null)" != "$PYAPP" ]; then ln -sf "$PYAPP" "$LINK" 2>>"$LOG"; fi\n    if [ -x "$LINK" ] && "$LINK" -c "import tkinter" >/dev/null 2>&1; then\n      if [ "$HAVE_DND" = "0" ] || "$LINK" -c "import tkinterdnd2" >/dev/null 2>&1; then\n        : > "$MARK"\n        echo "start: as MotionGrab (single app)" >> "$LOG"\n        export MOTIONGRAB_SINGLE=1\n        exec "$LINK" "$APPDIR/MotionGrab_app.py" >> "$LOG" 2>&1\n      fi\n    fi\n  fi\n  echo "start: single-app route not available with this Python" >> "$LOG"\nfi\n[ -f "$MARK" ] && echo "start: single-app route failed before, using the standard start" >> "$LOG"\nnohup /bin/bash "$APPDIR/run.sh" "$PY" "$APPDIR/MotionGrab_app.py" "$LOG" >/dev/null 2>&1 &\nexit 0\n'
+STUB_SH = '#!/bin/bash\n# MotionGrab.app: hands over to the start-up steps in Application Support, which can update themselves.\nD="$(cd "$(dirname "$0")" && pwd)"\nL="$HOME/Library/Application Support/MotionGrab/launch.sh"\nif [ -f "$L" ]; then exec /bin/bash "$L" "$D"; fi\nosascript -e \'display dialog "MotionGrab needs installing again. Run Install_MotionGrab.command once more." buttons {"OK"} default button 1 with title "MotionGrab"\' >/dev/null 2>&1\nexit 1\n'
+def _self_setup():
+    """One-time switch of the installed app to the single-icon start. Returns True if MotionGrab is reopening itself.
+    Only touches MotionGrab's own files. If anything can't be written, the app carries on exactly as before."""
+    appdir = os.path.dirname(CFG); vfile = os.path.join(appdir, "launcher_version")
+    if not os.path.isfile(os.path.join(appdir, "updater.py")): return False      # not an installed copy
+    try:
+        if open(vfile).read().strip().endswith(LAUNCHER_VERSION): return False     # already done (or already tried)
+    except Exception: pass
+    done = []
+    try:
+        with open(os.path.join(appdir, "launch.sh"), "w") as f: f.write(LAUNCH_SH)
+        for b in ("/Applications/MotionGrab.app", os.path.expanduser("~/Applications/MotionGrab.app")):
+            exe = os.path.join(b, "Contents", "MacOS", "MotionGrab")
+            if not os.path.isfile(exe): continue
+            try:
+                with open(exe + ".new", "w") as f: f.write(STUB_SH)
+                os.chmod(exe + ".new", 0o755); os.replace(exe + ".new", exe); done.append(b)
+            except Exception: pass
+    except Exception: pass
+    try:
+        with open(vfile, "w") as f: f.write(LAUNCHER_VERSION if done else "tried " + LAUNCHER_VERSION)
+    except Exception: return False
+    if done and os.environ.get("MOTIONGRAB_SINGLE") != "1":
+        try: subprocess.Popen(["/usr/bin/open", done[0]]); return True               # reopen through the new start
+        except Exception: return False
+    return False
+def _started_ok():
+    """The window is up: clear the single-app marker so that start keeps being used."""
+    if os.environ.get("MOTIONGRAB_SINGLE") == "1":
+        try: os.remove(os.path.join(os.path.dirname(CFG), "single_app_attempt"))
+        except Exception: pass
+
+
 class Btn(tk.Label):
     """Label styled as a button — macOS Tk won't colour real buttons."""
     def __init__(self, master, text, cmd, bg, fg, hover=None, **kw):
@@ -92,9 +129,10 @@ class App(ROOT):
     def __init__(self):
         super().__init__()
         cfg = load_cfg()
-        self.title("MotionGrab"); self.configure(bg=BG)
+        self.title("MotionGrab"); self.configure(bg=BG); self.geometry(cfg.get("geom", "660x700")); self.minsize(600, 600)
         try: self._icon = tk.PhotoImage(file=os.path.join(os.path.dirname(CFG), "icon.png")); self.iconphoto(True, self._icon)   # Dock icon
-        except Exception: pass; self.geometry(cfg.get("geom", "660x700")); self.minsize(600, 600)
+        except Exception: pass
+        self.after(1500, _started_ok)
         self.dest = cfg.get("dest") or os.path.expanduser("~/Downloads"); self.mode = cfg.get("mode", "mp3")
         self.running = False; self.stop = False; self.proc = None; self.failed = []
         self.build(); self.set_dest(self.dest, quiet=True); self.set_mode(self.mode)
@@ -306,4 +344,4 @@ class App(ROOT):
         if self.failed: self.retry_btn.pack(side="right")
         if ok: subprocess.run(["open", self.dest])
 
-App().mainloop()
+if not _self_setup(): App().mainloop()
