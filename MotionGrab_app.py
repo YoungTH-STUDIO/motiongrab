@@ -1,5 +1,5 @@
 import os, re, json, shutil, subprocess, threading, tkinter as tk
-APP_VERSION = "2.4"
+APP_VERSION = "2.5"
 from tkinter import filedialog
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES, DND_TEXT
@@ -63,6 +63,14 @@ def audio_files(folder):
     """Names of the finished audio files in a folder."""
     try: return {f for f in os.listdir(folder) if not f.startswith(".") and f.lower().endswith(AUDIO_EXT)}
     except Exception: return set()
+VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".m4v")
+def has_video(folder, url):
+    """Name of this link's own video if it's already in the folder ('' if not). Other videos in there, like footage, don't count."""
+    m = re.search(r"instagram\.com/(?:[^/]+/)?(?:p|reel|tv)/([\w-]+)|[?&]v=([\w-]+)|youtu\.be/([\w-]+)|/shorts/([\w-]+)|tiktok\.com/.*/video/(\d+)", url)
+    if not m: return ""
+    tag = "[" + next(g for g in m.groups() if g) + "]"
+    try: return next((f for f in sorted(os.listdir(folder)) if not f.startswith(".") and tag in f and f.lower().endswith(VIDEO_EXT)), "")
+    except Exception: return ""
 def last_line(err):
     lines = [l for l in (err or "").strip().splitlines() if l.strip()]
     errs = [l for l in lines if l.startswith("ERROR")]
@@ -301,21 +309,23 @@ class App(ROOT):
             ytdlp = which("yt-dlp")
             subs = list(dict.fromkeys(j[1] for j in jobs if j[1]))
             dirs = {s_: video_dir(self.dest, s_) for s_ in subs}
-            had = {s_: has_audio(dirs[s_]) for s_ in subs}      # checked once, before anything downloads
+            aud = lambda t: self.mode == "mp3" or t.startswith("ytsearch")   # MP3/MP4 switch decides; "song:" lines are always audio
+            had = {(t, s_): (has_audio(dirs[s_]) if aud(t) else has_video(dirs[s_], t)) for t, s_, *_ in jobs if s_}      # checked once, before anything downloads
+            what = "audio" if self.mode == "mp3" else "their video"
             if subs:
-                there = sum(1 for d in dirs.values() if os.path.isdir(d)); full = sum(1 for s_ in subs if had[s_])
-                self.say(f"Folder check: {there} of {len(subs)} Video folders already here, {full} already with audio. Downloading the other {len(subs) - full}.", "acc")
+                there = sum(1 for d in dirs.values() if os.path.isdir(d)); full = sum(1 for s_ in subs if all(v for k, v in had.items() if k[1] == s_))
+                self.say(f"Folder check: {there} of {len(subs)} Video folders already here, {full} already with {what}. Downloading the other {len(subs) - full}.", "acc")
             for i, (target, sub, label, raw) in enumerate(jobs, 1):
                 if self.stop: break
                 self.after(0, lambda i=i: self.btn.set(f"{i} / {n}")); self.progress(i - 1, n)
                 out_dir = dirs[sub] if sub else self.dest
-                if sub and had[sub]:
-                    self.say(f"✓  {os.path.basename(out_dir)}  ›  already has audio, skipped   ({had[sub]})", "dim")
+                if sub and had[(target, sub)]:
+                    self.say(f"✓  {os.path.basename(out_dir)}  ›  already has {'audio' if aud(target) else 'this video'}, skipped   ({had[(target, sub)]})", "dim")
                     ok += 1; self.skipped += 1; self.progress(i, n); continue
                 os.makedirs(out_dir, exist_ok=True)
                 before = audio_files(out_dir)
                 base = [ytdlp, "--no-playlist", "--no-warnings", "--newline", "-o", os.path.join(out_dir, "%(title).60s [%(id)s].%(ext)s")]
-                audio = self.mode == "mp3" or bool(sub)   # batch plans are always audio
+                audio = aud(target)
                 fmt = ["-x", "--audio-format", "mp3", "--audio-quality", "0"] if audio else ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
                 done = False; first_err = ""; err = ""
                 attempts = [(fmt, [])]
@@ -359,7 +369,7 @@ class App(ROOT):
         elif self.failed:
             for name in getattr(self, "failed_names", []): self.say("Failed:  " + name, "err")   # so it is still on screen at the end
             self.status.config(text=f"{ok} of {n} done, {len(self.failed)} failed", fg=ACC); self.say(f"{ok} of {n} downloaded. Failed ones are back in the box — Retry failed to try again (be signed into Instagram in Chrome).", "acc")
-        elif getattr(self, "skipped", 0): self.status.config(text=f"All {n} done", fg=OK); self.say(f"Done. {ok - self.skipped} downloaded, {self.skipped} already had audio.", "ok")
+        elif getattr(self, "skipped", 0): self.status.config(text=f"All {n} done", fg=OK); self.say(f"Done. {ok - self.skipped} downloaded, {self.skipped} already there.", "ok")
         else: self.status.config(text=f"All {n} done", fg=OK); self.say(f"All {n} downloaded.", "ok")
         self.set_links(self.failed)
         if self.failed: self.retry_btn.pack(side="right")
