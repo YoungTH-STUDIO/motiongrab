@@ -1,5 +1,5 @@
 import os, re, json, shutil, subprocess, threading, tkinter as tk
-APP_VERSION = "2.5"
+APP_VERSION = "2.6"
 from tkinter import filedialog
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES, DND_TEXT
@@ -71,6 +71,19 @@ def has_video(folder, url):
     tag = "[" + next(g for g in m.groups() if g) + "]"
     try: return next((f for f in sorted(os.listdir(folder)) if not f.startswith(".") and tag in f and f.lower().endswith(VIDEO_EXT)), "")
     except Exception: return ""
+def needs_update(err):
+    """True when the failure is the kind an out-of-date downloader causes (sites change, the downloader has to keep up)."""
+    e = (err or "").lower()
+    return "error 403" in e or "forbidden" in e or "requested format is not available" in e or "nsig" in e or "signature" in e
+JUNK_EXT = (".part", ".ytdl")
+def clear_leftovers(folder, before):
+    """Remove the unfinished, unplayable pieces a failed download leaves behind. Only files that appeared during this download."""
+    try:
+        for f in set(os.listdir(folder)) - before:
+            if f.endswith(JUNK_EXT) or ".part-Frag" in f:
+                try: os.remove(os.path.join(folder, f))
+                except Exception: pass
+    except Exception: pass
 def last_line(err):
     lines = [l for l in (err or "").strip().splitlines() if l.strip()]
     errs = [l for l in lines if l.startswith("ERROR")]
@@ -91,7 +104,7 @@ def reason(err, url=""):
     if "sign in" in e or "confirm you" in e or "not a bot" in e: return "YouTube wants you signed in. Sign into YouTube in Chrome, then press Retry failed"
     if "error 404" in e or "not found" in e: return "Link not found, it may have a typo or the post was deleted"
     if "video unavailable" in e or "not available" in e or "removed" in e: return "This video has been removed, made private, or is blocked in this country"
-    if "error 403" in e or "forbidden" in e: return "The site refused the download. Try again in a bit"
+    if "error 403" in e or "forbidden" in e: return "The site blocked this download. Wait a few minutes, then press Retry failed"
     if "postprocess" in e or "ffmpeg" in e or "ffprobe" in e: return "Downloaded, but it couldn't be turned into an MP3"
     return "Couldn't download this one"
 
@@ -302,6 +315,27 @@ class App(ROOT):
             try: self.proc.terminate()
             except Exception: pass
     def retry(self): self.set_links(self.failed); self.start()
+    def update_downloader(self):
+        """Bring the downloader up to date. Returns True if something changed, so the link is worth another go."""
+        if getattr(self, "dl_updated", False): return False
+        self.dl_updated = True
+        brew = which("brew")
+        if not brew: return False
+        def ver():
+            try: return subprocess.run([which("yt-dlp"), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+            except Exception: return ""
+        self.say("     The site refused it. Updating the downloader (about a minute), then trying again…", "acc")
+        self.after(0, lambda: self.status.config(text="Updating downloader…", fg=ACC))
+        old = ver(); changed = False
+        try:
+            subprocess.run([brew, "upgrade", "yt-dlp"], capture_output=True, text=True, timeout=600)
+            if not which("deno") and not which("node"):      # YouTube downloads need one of these alongside the downloader
+                subprocess.run([brew, "install", "deno"], capture_output=True, text=True, timeout=600); changed = bool(which("deno"))
+        except Exception: pass
+        new = ver(); changed = changed or (bool(new) and new != old)
+        self.say("     Downloader updated, trying again…" if changed else "     Downloader is already up to date.", "dim")
+        self.after(0, lambda: self.status.config(text="Downloading…", fg=ACC))
+        return changed
 
     def run(self, jobs):
         ok = 0; self.failed = []; n = len(jobs); self.skipped = 0; self.failed_names = []
@@ -324,6 +358,8 @@ class App(ROOT):
                     ok += 1; self.skipped += 1; self.progress(i, n); continue
                 os.makedirs(out_dir, exist_ok=True)
                 before = audio_files(out_dir)
+                try: files_before = set(os.listdir(out_dir))
+                except Exception: files_before = set()
                 base = [ytdlp, "--no-playlist", "--no-warnings", "--newline", "-o", os.path.join(out_dir, "%(title).60s [%(id)s].%(ext)s")]
                 audio = aud(target)
                 fmt = ["-x", "--audio-format", "mp3", "--audio-quality", "0"] if audio else ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
@@ -331,20 +367,23 @@ class App(ROOT):
                 attempts = [(fmt, [])]
                 if audio: attempts.append((["-f", "bv*+ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0"], []))   # same route that works in Terminal
                 if not target.startswith("ytsearch"): attempts.append((fmt, ["--cookies-from-browser", "chrome"]))
-                for f_, extra in attempts:
-                    if self.stop: break
-                    self.proc = subprocess.Popen(base + f_ + extra + [target], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                    out, err = self.proc.communicate(); rc = self.proc.returncode; self.proc = None
-                    if rc == 0:
-                        pre = (os.path.basename(out_dir) + "  ›  ") if sub else ""
-                        if "has already been downloaded" in out:
-                            t = next((l.split("[download] ")[-1].split(" has already")[0] for l in out.splitlines() if "has already been downloaded" in l), "")
-                            self.say(f"✓  {pre}{os.path.basename(t)}   (already there)", "dim")
-                        else:
-                            d = [l.split("Destination: ")[-1] for l in out.splitlines() if "Destination: " in l]
-                            self.say(f"✓  {pre}" + (os.path.basename(d[-1]) if d else label), "ok")
-                        ok += 1; done = True; break
-                    if not first_err and "cookies" not in (err or "").lower(): first_err = err
+                for round_ in (1, 2):
+                    for f_, extra in attempts:
+                        if self.stop: break
+                        self.proc = subprocess.Popen(base + f_ + extra + [target], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        out, err = self.proc.communicate(); rc = self.proc.returncode; self.proc = None
+                        if rc == 0:
+                            pre = (os.path.basename(out_dir) + "  ›  ") if sub else ""
+                            if "has already been downloaded" in out:
+                                t = next((l.split("[download] ")[-1].split(" has already")[0] for l in out.splitlines() if "has already been downloaded" in l), "")
+                                self.say(f"✓  {pre}{os.path.basename(t)}   (already there)", "dim")
+                            else:
+                                d = [l.split("Destination: ")[-1] for l in out.splitlines() if "Destination: " in l]
+                                self.say(f"✓  {pre}" + (os.path.basename(d[-1]) if d else label), "ok")
+                            ok += 1; done = True; break
+                        if not first_err and "cookies" not in (err or "").lower(): first_err = err
+                    if done or self.stop or round_ == 2 or not needs_update(first_err or err) or not self.update_downloader(): break
+                    first_err = ""
                 got = sorted(audio_files(out_dir) - before) if (audio and not done and not self.stop) else []
                 if got:   # the site reported a problem, but the audio did arrive: that is not a failure
                     pre = (os.path.basename(out_dir) + "  ›  ") if sub else ""
@@ -357,6 +396,7 @@ class App(ROOT):
                     raw_line = last_line(shown)
                     if raw_line and raw_line != "failed" and raw_line not in reason(shown, target): self.say("     technical detail: " + raw_line, "dim")
                     self.failed.append(raw); self.failed_names.append(f"{label}  —  {reason(shown, target)}")
+                if not done and not got: clear_leftovers(out_dir, files_before)
                 self.progress(i, n)
         except Exception as ex:
             self.say(f"Something went wrong: {ex}", "err")
@@ -368,7 +408,7 @@ class App(ROOT):
         if self.stop: self.status.config(text=f"Stopped — {ok} done", fg=DIM); self.say(f"Stopped. {ok} of {n} downloaded.", "dim")
         elif self.failed:
             for name in getattr(self, "failed_names", []): self.say("Failed:  " + name, "err")   # so it is still on screen at the end
-            self.status.config(text=f"{ok} of {n} done, {len(self.failed)} failed", fg=ACC); self.say(f"{ok} of {n} downloaded. Failed ones are back in the box — Retry failed to try again (be signed into Instagram in Chrome).", "acc")
+            self.status.config(text=f"{ok} of {n} done, {len(self.failed)} failed", fg=ACC); self.say(f"{ok} of {n} downloaded. Failed ones are back in the box — Retry failed to try again" + (" (be signed into Instagram in Chrome)." if any("instagram.com" in f for f in self.failed) else "."), "acc")
         elif getattr(self, "skipped", 0): self.status.config(text=f"All {n} done", fg=OK); self.say(f"Done. {ok - self.skipped} downloaded, {self.skipped} already there.", "ok")
         else: self.status.config(text=f"All {n} done", fg=OK); self.say(f"All {n} downloaded.", "ok")
         self.set_links(self.failed)
