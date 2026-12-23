@@ -1,5 +1,5 @@
 import os, re, json, shutil, subprocess, threading, tkinter as tk
-APP_VERSION = "2.6"
+APP_VERSION = "2.7"
 from tkinter import filedialog
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES, DND_TEXT
@@ -162,7 +162,7 @@ class App(ROOT):
     def __init__(self):
         super().__init__()
         cfg = load_cfg()
-        self.title("MotionGrab"); self.configure(bg=BG); self.geometry(cfg.get("geom", "660x700")); self.minsize(600, 600)
+        self.title("MotionGrab  " + APP_VERSION); self.configure(bg=BG); self.geometry(cfg.get("geom", "660x700")); self.minsize(600, 600)
         try: self._icon = tk.PhotoImage(file=os.path.join(os.path.dirname(CFG), "icon.png")); self.iconphoto(True, self._icon)   # Dock icon
         except Exception: pass
         self.after(1500, _started_ok)
